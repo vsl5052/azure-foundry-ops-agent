@@ -7,7 +7,16 @@ dependencies = [
     "pydantic>=2.9,<3",
     "pydantic-settings>=2.6,<3",
     "azure-identity>=1.19,<2",
+    "azure-ai-documentintelligence>=1.0.0,<2",
+    "azure-search-documents>=11.5,<12",
+    "typer>=0.12,<1",
 ]
+
+[project.scripts]
+foundry-ops = "foundry_ops.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
 
 [build-system]
 requires = ["hatchling"]
