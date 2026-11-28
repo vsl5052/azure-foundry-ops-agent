@@ -147,7 +147,19 @@ class MockFoundryAgentRunner:
             )
 
         citations = list(dict.fromkeys(f"{hit.source_path} ({hit.heading_path})" for hit in hits))
-        snippet = hits[0].content.strip().splitlines()[0][:240]
+        query_tokens = _tokenize(query)
+        lines = [
+            ln.strip()
+            for ln in hits[0].content.splitlines()
+            if ln.strip() and not re.fullmatch(r"[\|\s:\-]+", ln.strip())
+        ]
+        ranked_lines = sorted(
+            lines,
+            key=lambda ln: len(query_tokens & _tokenize(ln)),
+            reverse=True,
+        )
+        chosen = list(dict.fromkeys(ranked_lines))[:2]
+        snippet = " / ".join(chosen)[:360] if chosen else hits[0].content.strip()[:240]
         answer = f"Based on {hits[0].heading_path}: {snippet}"
         groundedness = self._safety.check_groundedness(answer, evidence_texts)
         return AgentRunResult(
