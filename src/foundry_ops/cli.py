@@ -4,6 +4,7 @@ from pathlib import Path
 
 import typer
 
+from foundry_ops.agent import build_agent_runner
 from foundry_ops.chunker import StructureAwareChunker
 from foundry_ops.config import get_settings
 from foundry_ops.doc_intel import AzureDocumentLayoutParser
@@ -100,6 +101,59 @@ def search(
             f"[{idx}] {hit.heading_path} ({hit.source_path}, score={hit.score:.3f})\n"
             f"    {first_line}"
         )
+
+
+@app.command("ask")
+def ask(
+    query: str = typer.Argument(..., help="Operational question for the grounded Foundry agent."),
+    source: Path | None = typer.Option(
+        None,
+        "--source",
+        help="Fixture file or directory to index in-memory when running in --mock mode.",
+    ),
+    top_k: int = typer.Option(3, "--top-k", min=1, max=10, help="Maximum search hits to ground answer."),
+    mock: bool | None = typer.Option(
+        None, "--mock/--live", help="Use offline mock adapters or live Microsoft Foundry agent."
+    ),
+) -> None:
+    use_mock = _resolve_use_mock(mock)
+    settings = get_settings()
+
+    if use_mock:
+        if source is None:
+            typer.echo("--source is required in --mock mode so chunks are loaded into memory.")
+            raise typer.Exit(code=1)
+        backend = MockSearchIndexBackend()
+        run_intake(
+            source,
+            parser=MockDocumentLayoutParser(),
+            chunker=StructureAwareChunker(),
+            search_backend=backend,
+        )
+    else:
+        settings.validate_live_endpoints()
+        backend = AzureSearchIndexBackend(
+            endpoint=settings.azure_search_endpoint,
+            index_name=settings.azure_search_index,
+        )
+
+    runner = build_agent_runner(settings, search_backend=backend, use_mock=use_mock)
+    result = runner.run(query, top_k=top_k)
+
+    if result.safety.is_safe:
+        safety_label = f"SAFE (groundedness={result.safety.groundedness_score})"
+    else:
+        reason = result.safety.flagged_reason or "prompt injection detected"
+        safety_label = f"BLOCKED ({reason})"
+
+    typer.echo(f"Safety: {safety_label}")
+    typer.echo(f"Answer: {result.answer}")
+    if result.citations:
+        typer.echo("Citations:")
+        for cite in result.citations:
+            typer.echo(f"  - {cite}")
+    if result.tool_calls:
+        typer.echo(f"Tools: {', '.join(result.tool_calls)}")
 
 
 if __name__ == "__main__":
