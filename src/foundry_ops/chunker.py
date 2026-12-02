@@ -32,7 +32,7 @@ class StructureAwareChunker:
             for idx, segment in enumerate(segments):
                 has_table = bool(_TABLE_BLOCK_RE.search(segment))
                 digest = hashlib.sha1(
-                    f"{document.source_path}:{heading_path}:{idx}".encode("utf-8")
+                    f"{document.source_path}:{heading_path}:{idx}".encode()
                 ).hexdigest()[:16]
                 chunks.append(
                     DocumentChunk(
