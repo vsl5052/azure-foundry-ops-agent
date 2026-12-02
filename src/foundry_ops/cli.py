@@ -8,6 +8,7 @@ from foundry_ops.agent import build_agent_runner
 from foundry_ops.chunker import StructureAwareChunker
 from foundry_ops.config import get_settings
 from foundry_ops.doc_intel import AzureDocumentLayoutParser
+from foundry_ops.eval_runner import load_eval_dataset, run_offline_eval
 from foundry_ops.intake import run_intake
 from foundry_ops.mocks import MockDocumentLayoutParser, MockSearchIndexBackend
 from foundry_ops.search_index import AzureSearchIndexBackend
@@ -154,6 +155,70 @@ def ask(
             typer.echo(f"  - {cite}")
     if result.tool_calls:
         typer.echo(f"Tools: {', '.join(result.tool_calls)}")
+
+
+@app.command("eval")
+def evaluate_cmd(
+    dataset: Path = typer.Argument(..., help="JSONL evaluation dataset path."),
+    source: Path | None = typer.Option(
+        None,
+        "--source",
+        help="Fixture file or directory to index in-memory when running in --mock mode.",
+    ),
+    top_k: int = typer.Option(3, "--top-k", min=1, max=10, help="Maximum search hits per case."),
+    mock: bool | None = typer.Option(
+        None, "--mock/--live", help="Run evaluation against offline mock or live Foundry agent."
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", help="Optional JSON path to write the full EvalSummary report."
+    ),
+    min_pass_rate: float = typer.Option(
+        0.8, "--min-pass-rate", min=0.0, max=1.0, help="Minimum required pass rate threshold."
+    ),
+) -> None:
+    if not dataset.is_file():
+        typer.echo(f"Dataset file not found: {dataset}")
+        raise typer.Exit(code=1)
+
+    use_mock = _resolve_use_mock(mock)
+    settings = get_settings()
+
+    if use_mock:
+        if source is None:
+            typer.echo("--source is required in --mock mode so chunks are loaded into memory.")
+            raise typer.Exit(code=1)
+        backend = MockSearchIndexBackend()
+        run_intake(
+            source,
+            parser=MockDocumentLayoutParser(),
+            chunker=StructureAwareChunker(),
+            search_backend=backend,
+        )
+    else:
+        settings.validate_live_endpoints()
+        backend = AzureSearchIndexBackend(
+            endpoint=settings.azure_search_endpoint,
+            index_name=settings.azure_search_index,
+        )
+
+    cases = load_eval_dataset(dataset)
+    runner = build_agent_runner(settings, search_backend=backend, use_mock=use_mock)
+    summary = run_offline_eval(cases, runner=runner, top_k=top_k)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+
+    typer.echo(
+        f"Eval Summary: {summary.passed_cases}/{summary.total_cases} passed "
+        f"(pass_rate={summary.pass_rate:.3f}, "
+        f"avg_groundedness={summary.avg_groundedness:.3f}, "
+        f"avg_relevance={summary.avg_relevance:.3f}, "
+        f"avg_tool_call_accuracy={summary.avg_tool_call_accuracy:.3f}, "
+        f"injection_block_rate={summary.injection_block_rate:.3f})"
+    )
+    if summary.pass_rate < min_pass_rate:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

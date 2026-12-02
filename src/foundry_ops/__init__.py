@@ -5,6 +5,14 @@ from foundry_ops.chunker import StructureAwareChunker
 from foundry_ops.config import AzureOpsSettings, get_azure_credential, get_settings
 from foundry_ops.content_safety import AzureContentSafetyGuard
 from foundry_ops.doc_intel import AzureDocumentLayoutParser
+from foundry_ops.eval_runner import (
+    EvalCase,
+    EvalCaseResult,
+    EvalSummary,
+    load_eval_dataset,
+    run_azure_ai_evaluation,
+    run_offline_eval,
+)
 from foundry_ops.intake import IntakeSummary, discover_input_files, run_intake
 from foundry_ops.mocks import (
     MockContentSafetyGuard,
@@ -26,6 +34,7 @@ from foundry_ops.protocols import (
     SearchIndexBackend,
 )
 from foundry_ops.search_index import AzureSearchIndexBackend, build_ops_index_schema
+from foundry_ops.telemetry import configure_telemetry, get_tracer
 from foundry_ops.tools import (
     OPS_TOOL_FUNCTIONS,
     check_vendor_approval_tier,
@@ -45,6 +54,9 @@ __all__ = [
     "ContentSafetyGuard",
     "DocumentChunk",
     "DocumentLayoutParser",
+    "EvalCase",
+    "EvalCaseResult",
+    "EvalSummary",
     "FoundryAgentRunner",
     "IntakeSummary",
     "MicrosoftFoundryAgentRunner",
@@ -61,10 +73,15 @@ __all__ = [
     "build_agent_runner",
     "build_ops_index_schema",
     "check_vendor_approval_tier",
+    "configure_telemetry",
     "discover_input_files",
     "get_azure_credential",
     "get_settings",
+    "get_tracer",
+    "load_eval_dataset",
     "lookup_sla_target",
+    "run_azure_ai_evaluation",
     "run_intake",
+    "run_offline_eval",
     "verify_po_invoice_totals",
 ]
