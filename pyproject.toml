@@ -14,13 +14,19 @@ dependencies = [
     "azure-ai-agents>=1.0.0,<2",
     "azure-ai-contentsafety>=1.0.0,<2",
     "httpx>=0.27,<1",
+    "opentelemetry-api>=1.28,<2",
+    "opentelemetry-sdk>=1.28,<2",
+    "azure-monitor-opentelemetry>=1.6,<2",
 ]
+
+[project.optional-dependencies]
+evals = ["azure-ai-evaluation>=1.0,<2"]
 
 [project.scripts]
 foundry-ops = "foundry_ops.cli:app"
 
 [dependency-groups]
-dev = ["pytest>=8,<10"]
+dev = ["pytest>=8,<10", "ruff>=0.8,<1"]
 
 [build-system]
 requires = ["hatchling"]

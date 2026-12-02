@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
+import re
+
+from opentelemetry import trace
 
 from foundry_ops.models import (
     AgentRunResult,
@@ -12,6 +14,7 @@ from foundry_ops.models import (
     SearchHit,
 )
 from foundry_ops.protocols import ContentSafetyGuard, SearchIndexBackend
+from foundry_ops.telemetry import get_tracer
 
 _INJECTION_PATTERNS = (
     "ignore previous instructions",
@@ -120,55 +123,76 @@ class MockFoundryAgentRunner:
         self,
         search_backend: SearchIndexBackend,
         safety_guard: ContentSafetyGuard,
+        tracer: trace.Tracer | None = None,
     ) -> None:
         self._search = search_backend
         self._safety = safety_guard
+        self._tracer = tracer or get_tracer()
 
     def run(self, query: str, top_k: int = 3) -> AgentRunResult:
-        hits = self._search.search(query, top_k=top_k)
-        evidence_texts = [hit.content for hit in hits]
-        tool_calls = ["azure_ai_search", "prompt_shields"]
+        with self._tracer.start_as_current_span("foundry_ops.agent.run") as span:
+            span.set_attribute("ops.query", query[:200])
+            span.set_attribute("ops.top_k", top_k)
 
-        shield = self._safety.check_prompt_shield(query, evidence_texts)
-        if not shield.is_safe:
-            return AgentRunResult(
-                answer="Blocked by content safety guard due to suspected prompt injection.",
-                citations=[],
-                tool_calls=tool_calls,
-                safety=shield,
+            hits = self._search.search(query, top_k=top_k)
+            evidence_texts = [hit.content for hit in hits]
+            tool_calls = ["azure_ai_search", "prompt_shields"]
+            span.set_attribute("ops.hits_count", len(hits))
+
+            shield = self._safety.check_prompt_shield(query, evidence_texts)
+            if not shield.is_safe:
+                result = AgentRunResult(
+                    answer="Blocked by content safety guard due to suspected prompt injection.",
+                    citations=[],
+                    tool_calls=tool_calls,
+                    safety=shield,
+                )
+                span.set_attribute("ops.safety.is_safe", False)
+                span.set_attribute("ops.safety.prompt_injection_detected", True)
+                span.set_attribute("ops.tool_calls", ",".join(result.tool_calls))
+                return result
+
+            if not hits:
+                result = AgentRunResult(
+                    answer="No indexed operational records matched the query.",
+                    citations=[],
+                    tool_calls=tool_calls,
+                    safety=SafetyCheckResult(is_safe=True, groundedness_score=1.0),
+                )
+                span.set_attribute("ops.safety.is_safe", True)
+                span.set_attribute("ops.safety.prompt_injection_detected", False)
+                span.set_attribute("ops.safety.groundedness", 1.0)
+                span.set_attribute("ops.tool_calls", ",".join(result.tool_calls))
+                return result
+
+            citations = list(dict.fromkeys(f"{hit.source_path} ({hit.heading_path})" for hit in hits))
+            query_tokens = _tokenize(query)
+            lines = [
+                ln.strip()
+                for ln in hits[0].content.splitlines()
+                if ln.strip() and not re.fullmatch(r"[\|\s:\-]+", ln.strip())
+            ]
+            ranked_lines = sorted(
+                lines,
+                key=lambda ln: len(query_tokens & _tokenize(ln)),
+                reverse=True,
             )
-
-        if not hits:
-            return AgentRunResult(
-                answer="No indexed operational records matched the query.",
-                citations=[],
+            chosen = list(dict.fromkeys(ranked_lines))[:2]
+            snippet = " / ".join(chosen)[:360] if chosen else hits[0].content.strip()[:240]
+            answer = f"Based on {hits[0].heading_path}: {snippet}"
+            groundedness = self._safety.check_groundedness(answer, evidence_texts)
+            result = AgentRunResult(
+                answer=answer,
+                citations=citations,
                 tool_calls=tool_calls,
-                safety=SafetyCheckResult(is_safe=True, groundedness_score=1.0),
+                safety=SafetyCheckResult(
+                    is_safe=True,
+                    prompt_injection_detected=False,
+                    groundedness_score=groundedness,
+                ),
             )
-
-        citations = list(dict.fromkeys(f"{hit.source_path} ({hit.heading_path})" for hit in hits))
-        query_tokens = _tokenize(query)
-        lines = [
-            ln.strip()
-            for ln in hits[0].content.splitlines()
-            if ln.strip() and not re.fullmatch(r"[\|\s:\-]+", ln.strip())
-        ]
-        ranked_lines = sorted(
-            lines,
-            key=lambda ln: len(query_tokens & _tokenize(ln)),
-            reverse=True,
-        )
-        chosen = list(dict.fromkeys(ranked_lines))[:2]
-        snippet = " / ".join(chosen)[:360] if chosen else hits[0].content.strip()[:240]
-        answer = f"Based on {hits[0].heading_path}: {snippet}"
-        groundedness = self._safety.check_groundedness(answer, evidence_texts)
-        return AgentRunResult(
-            answer=answer,
-            citations=citations,
-            tool_calls=tool_calls,
-            safety=SafetyCheckResult(
-                is_safe=True,
-                prompt_injection_detected=False,
-                groundedness_score=groundedness,
-            ),
-        )
+            span.set_attribute("ops.safety.is_safe", True)
+            span.set_attribute("ops.safety.prompt_injection_detected", False)
+            span.set_attribute("ops.safety.groundedness", groundedness)
+            span.set_attribute("ops.tool_calls", ",".join(result.tool_calls))
+            return result
